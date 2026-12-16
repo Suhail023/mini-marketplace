@@ -156,7 +156,15 @@ class ProductClient:
             status = _status_of(exc)
             if status == 404:
                 raise NotFoundError("Product", product_id)
-            if status == 409:
+            if isinstance(exc, httpx.HTTPStatusError) and status == 409:
+                try:
+                    resource = (
+                        exc.response.json().get("error", {}).get("details", {}).get("resource")
+                    )
+                except (ValueError, AttributeError):
+                    resource = None
+                if resource == "product":
+                    raise ConflictError(f"Product '{product_id}' is inactive", "product")
                 raise ConflictError(f"Insufficient stock for product '{product_id}'", "stock")
             raise self._unavailable("reserve stock", exc)
 

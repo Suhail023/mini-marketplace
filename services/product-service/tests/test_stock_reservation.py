@@ -1,0 +1,45 @@
+from unittest import IsolatedAsyncioTestCase
+
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.contracts.product import ProductCreateContract, ProductUpdateContract
+from app.models.product import Base
+from app.repositories.product_repository import ProductRepository
+from app.services.product_service import ProductService
+from app.utils.errors import ConflictError, NotFoundError
+
+
+class StockReservationTest(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        engine = create_async_engine("sqlite+aiosqlite://")
+        self.addAsyncCleanup(engine.dispose)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        self.sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with self.sessions() as session:
+            service = ProductService(ProductRepository(session))
+            product = await service.create_product(
+                ProductCreateContract(name="Item", sku="sku", price=1, stock=10)
+            )
+            self.product_id = product.id
+
+    async def test_reservation_rejects_inactive_product_until_reactivated(self):
+        async with self.sessions() as session:
+            service = ProductService(ProductRepository(session))
+            await service.update_product(self.product_id, ProductUpdateContract(is_active=False))
+
+        async with self.sessions() as session:
+            service = ProductService(ProductRepository(session))
+            with self.assertRaisesRegex(ConflictError, "is inactive"):
+                await service.decrement_stock(self.product_id, 1)
+            self.assertEqual((await service.get_stock(self.product_id)).stock, 10)
+            await service.update_product(self.product_id, ProductUpdateContract(is_active=True))
+            self.assertEqual((await service.decrement_stock(self.product_id, 1)).stock, 9)
+
+    async def test_reservation_still_reports_missing_product_and_insufficient_stock(self):
+        async with self.sessions() as session:
+            service = ProductService(ProductRepository(session))
+            with self.assertRaises(NotFoundError):
+                await service.decrement_stock("missing", 1)
+            with self.assertRaisesRegex(ConflictError, "Insufficient stock"):
+                await service.decrement_stock(self.product_id, 11)

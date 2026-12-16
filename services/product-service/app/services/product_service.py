@@ -55,7 +55,9 @@ class ProductService:
     async def decrement_stock(self, product_id: str, quantity: int) -> StockResponse:
         product = await self.product_repository.decrement_stock(product_id, quantity)
         if product is None:
-            await self._get_or_404(product_id)
+            product = await self._get_or_404(product_id)
+            if not product.is_active:
+                raise ConflictError(f"Product '{product_id}' is inactive", "product")
             raise ConflictError(f"Insufficient stock for product '{product_id}'", "stock")
         return StockResponse.from_product_model(product)
 

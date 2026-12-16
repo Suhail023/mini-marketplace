@@ -56,10 +56,10 @@ class ProductRepository:
         await self.session.commit()
 
     async def decrement_stock(self, product_id: str, quantity: int) -> Product | None:
-        """Atomically decrement; returns None if the product is missing or short on stock."""
+        """Reserve stock only if the product is active and has enough units."""
         result = await self.session.execute(
             update(Product)
-            .where(Product.id == product_id, Product.stock >= quantity)
+            .where(Product.id == product_id, Product.is_active.is_(True), Product.stock >= quantity)
             .values(stock=Product.stock - quantity)
         )
         if result.rowcount == 0:
