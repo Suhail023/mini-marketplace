@@ -1,6 +1,7 @@
 import asyncio
 from datetime import timedelta
 from decimal import Decimal
+import json
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
@@ -160,3 +161,71 @@ class InterruptedCheckoutTest(IsolatedAsyncioTestCase):
             self.assertEqual((result.status, result.payment_id), ("confirmed", "payment"))
         product.reserve_stock.assert_not_awaited()
         payment.charge.assert_not_awaited()
+
+    async def check_payment_validation_rejection(self, recorded_payment, expected_status):
+        product = AsyncMock()
+        product.get_product.return_value = ProductInfo("item", Decimal("10"))
+        payment = PaymentClient("http://payment", 1, CircuitBreaker())
+        rejected = httpx.Response(
+            422, request=httpx.Request("POST", "http://payment/internal/payments/charge")
+        )
+        with self.assertRaises(httpx.HTTPStatusError) as rejection:
+            rejected.raise_for_status()
+        with (
+            patch.object(payment, "_post_charge", side_effect=rejection.exception) as post,
+            patch.object(payment, "find_order_payment", return_value=recorded_payment) as lookup,
+        ):
+            async with self.sessions() as session:
+                service = OrderService(OrderRepository(session), product, payment)
+                result = await service.create_order(self.request, "user")
+                self.assertEqual(result.status, expected_status)
+            async with self.sessions() as session:
+                service = OrderService(OrderRepository(session), product, payment)
+                self.assertEqual(
+                    (await service.create_order(self.request, "user")).status, expected_status
+                )
+                releases = await OutboxRepository(session).get_pending_releases()
+                if expected_status == "failed":
+                    (release,) = releases
+                    self.assertTrue(json.loads(release.payload)["release_reservation"])
+                else:
+                    self.assertEqual(releases, [])
+            post.assert_awaited_once()
+            lookup.assert_awaited_once_with(result.id)
+        product.reserve_stock.assert_awaited_once()
+
+    async def test_payment_validation_rejection_fails_order_and_releases_stock(self):
+        await self.check_payment_validation_rejection(None, "failed")
+
+    async def test_recorded_payment_takes_precedence_over_later_validation_rejection(self):
+        await self.check_payment_validation_rejection(
+            PaymentResult("payment", "succeeded"), "confirmed"
+        )
+
+    async def test_legacy_payment_unknown_decline_dispatches_legacy_release(self):
+        product = AsyncMock()
+        payment = AsyncMock()
+        payment.charge.return_value = PaymentResult("payment", "failed")
+        async with self.sessions() as session:
+            await OrderRepository(session).create(
+                {
+                    "id": "legacy",
+                    "user_id": "user",
+                    "product_id": "item",
+                    "quantity": 2,
+                    "total_amount": Decimal("20"),
+                    "status": "payment_unknown",
+                    "idempotency_key": "checkout",
+                },
+                card_last_four=None,
+            )
+        async with self.sessions() as session:
+            service = OrderService(OrderRepository(session), product, payment)
+            self.assertEqual((await service.create_order(self.request, "user")).status, "failed")
+        with (
+            patch("app.publisher.db.session", self.sessions),
+            patch("app.publisher.get_product_client", return_value=product),
+        ):
+            await OutboxPublisher().release_pending_stock()
+        product.release_stock.assert_awaited_once_with("item", 2, "legacy")
+        product.release_reservation.assert_not_awaited()

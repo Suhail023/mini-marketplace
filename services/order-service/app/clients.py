@@ -209,6 +209,10 @@ class PaymentOutcomeUnknownError(ServiceUnavailableError):
     """A charge was attempted without a definitive payment result."""
 
 
+class PaymentRequestRejectedError(AppError):
+    """The payment endpoint rejected this request before processing the charge."""
+
+
 class PaymentClient:
     """Charges via the Payment Service with retry and a circuit breaker.
 
@@ -263,6 +267,9 @@ class PaymentClient:
             # Payment service responded (e.g. 4xx), so it is healthy.
             self.circuit.record_success()
             logger.error("Payment service rejected the charge", extra={"error": repr(exc)})
+            # The charge endpoint uses 422 for request validation, before running the handler.
+            if _status_of(exc) == 422:
+                raise PaymentRequestRejectedError("Invalid payment request", 502) from exc
             raise AppError("Payment could not be processed", 502)
 
         except ValueError as exc:
@@ -282,7 +289,10 @@ class PaymentClient:
                     f"/internal/payments/orders/{order_id}", headers=_internal_headers()
                 )
                 if response.status_code == 404:
-                    return None
+                    data = response.json()
+                    error = data.get("error") if isinstance(data, dict) else None
+                    if isinstance(error, dict) and error.get("type") == "NotFoundError":
+                        return None
                 response.raise_for_status()
                 data = response.json()
         except (httpx.HTTPError, ValueError) as exc:

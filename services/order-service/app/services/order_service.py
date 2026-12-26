@@ -3,7 +3,7 @@
 from typing import Any
 import uuid
 
-from app.clients import PaymentClient, PaymentResult, ProductClient
+from app.clients import PaymentClient, PaymentRequestRejectedError, PaymentResult, ProductClient
 from app.contracts.order import CreateOrderRequest, OrderListResponse, OrderResponse
 from app.models.order import STATUS_RESERVING, Order
 from app.repositories.order_repository import OrderRepository
@@ -72,6 +72,7 @@ class OrderService:
                     "idempotency_key": request.idempotency_key,
                 },
                 card_last_four=request.card_last_four,
+                tracked_reservation=True,
             )
         except ConflictError:
             # A concurrent request with the same key won the insert; replay its order.
@@ -142,7 +143,13 @@ class OrderService:
     async def _recover_payment(self, order: Order) -> OrderResponse:
         card_last_four = await self.order_repository.get_payment_card_last_four(order.id)
         await self.order_repository.end_transaction()
-        payment = await self._charge(order, card_last_four)
+        try:
+            payment = await self._charge(order, card_last_four)
+        except PaymentRequestRejectedError:
+            # A rejected request may follow an earlier charge whose response was lost.
+            payment = await self.payment_client.find_order_payment(order.id)
+            if payment is None:
+                payment = PaymentResult(id=None, status="failed")
         return await self._finish_payment(order.id, payment, STATUS_PAYMENT_UNKNOWN)
 
     async def _recover_legacy_payment(self, order: Order) -> OrderResponse:
@@ -160,11 +167,15 @@ class OrderService:
         if order.status != expected_status:
             return OrderResponse.from_order_model(order)
         status = STATUS_CONFIRMED if payment.succeeded else STATUS_FAILED
+        release_reservation = (
+            not payment.succeeded and await self.order_repository.uses_tracked_reservation(order.id)
+        )
         order = await self._finalize(
             order,
             status,
             payment.id if payment.succeeded else None,
-            release_stock=not payment.succeeded,
+            release_stock=not payment.succeeded and not release_reservation,
+            release_reservation=release_reservation,
         )
         return OrderResponse.from_order_model(order)
 

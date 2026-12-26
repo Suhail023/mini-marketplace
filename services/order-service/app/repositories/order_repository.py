@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.order import Order, OrderPaymentInput
+from app.models.order import Order, OrderPaymentInput, OrderStockReservation
 from app.models.outbox import RELEASE_PENDING, STOCK_RELEASE_EVENT, OutboxEvent
 from app.utils.errors import ConflictError
 
@@ -25,7 +25,13 @@ class OrderRepository:
         """
         await self.session.commit()
 
-    async def create(self, fields: dict[str, Any], *, card_last_four: str | None) -> Order:
+    async def create(
+        self,
+        fields: dict[str, Any],
+        *,
+        card_last_four: str | None,
+        tracked_reservation: bool = False,
+    ) -> Order:
         order = Order(**fields)
         self.session.add(order)
         try:
@@ -34,6 +40,8 @@ class OrderRepository:
             await self.session.rollback()
             raise ConflictError("Idempotency key is already in use", "idempotency_key")
         self.session.add(OrderPaymentInput(order_id=order.id, card_last_four=card_last_four))
+        if tracked_reservation:
+            self.session.add(OrderStockReservation(order_id=order.id))
         # Refresh before commit so no transaction is left open for the saga's remote calls.
         await self.session.refresh(order)
         await self.session.commit()
@@ -43,6 +51,9 @@ class OrderRepository:
         # Orders created before payment inputs were persisted use the payment service default.
         payment_input = await self.session.get(OrderPaymentInput, order_id)
         return payment_input.card_last_four if payment_input else None
+
+    async def uses_tracked_reservation(self, order_id: str) -> bool:
+        return await self.session.get(OrderStockReservation, order_id) is not None
 
     async def lock_by_id(self, order_id: str) -> Order:
         result = await self.session.execute(

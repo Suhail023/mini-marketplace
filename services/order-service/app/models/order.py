@@ -37,3 +37,13 @@ class OrderPaymentInput(Base):
         ForeignKey("orders.id", ondelete="CASCADE"), primary_key=True
     )
     card_last_four: Mapped[str | None] = mapped_column(String(4), nullable=True)
+
+
+class OrderStockReservation(Base):
+    """Marks orders that use order-keyed reservations in the product service."""
+
+    __tablename__ = "order_stock_reservations"
+
+    order_id: Mapped[str] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), primary_key=True
+    )
