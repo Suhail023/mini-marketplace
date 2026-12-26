@@ -60,7 +60,7 @@ class StockIncrementRequest(BaseContract):
     quantity: int = Field(..., gt=0)
 
 
-class StockReleaseRequest(StockIncrementRequest):
+class StockReservationRequest(StockIncrementRequest):
     order_id: str = Field(..., min_length=1, max_length=36)
 
 

@@ -1,11 +1,11 @@
 """Service-to-service endpoints. Not routed by the gateway; require the internal token."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 
 from app.contracts.product import (
     StockDecrementRequest,
     StockIncrementRequest,
-    StockReleaseRequest,
+    StockReservationRequest,
     StockResponse,
 )
 from app.dependencies import get_product_service
@@ -40,7 +40,26 @@ async def increment_stock(
 @router.post("/{product_id}/stock/release", response_model=StockResponse)
 async def release_stock(
     product_id: str,
-    request: StockReleaseRequest,
+    request: StockReservationRequest,
     service: ProductService = Depends(get_product_service),
 ) -> StockResponse:
     return await service.increment_stock(product_id, request.quantity, request.order_id)
+
+
+@router.post("/{product_id}/stock/reservations", response_model=StockResponse)
+async def reserve_stock(
+    product_id: str,
+    request: StockReservationRequest,
+    service: ProductService = Depends(get_product_service),
+) -> StockResponse:
+    return await service.reserve_stock(product_id, request.quantity, request.order_id)
+
+
+@router.post("/{product_id}/stock/reservations/release", status_code=204)
+async def release_reservation(
+    product_id: str,
+    request: StockReservationRequest,
+    service: ProductService = Depends(get_product_service),
+) -> Response:
+    await service.release_reservation(product_id, request.quantity, request.order_id)
+    return Response(status_code=204)

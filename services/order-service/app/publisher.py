@@ -43,7 +43,13 @@ class OutboxPublisher:
             for release in releases:
                 try:
                     payload = json.loads(release.payload)
-                    await get_product_client().release_stock(
+                    client = get_product_client()
+                    release_stock = (
+                        client.release_reservation
+                        if payload.get("release_reservation")
+                        else client.release_stock
+                    )
+                    await release_stock(
                         payload["product_id"], payload["quantity"], release.aggregate_id
                     )
                 except Exception:

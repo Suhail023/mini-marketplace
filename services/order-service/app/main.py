@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,6 +11,7 @@ from app.config import get_settings
 from app.database import db
 from app.models import Base
 from app.publisher import OutboxPublisher
+from app.recovery import recover_orders
 from app.routers import orders
 from app.utils.logging import setup_logger
 from common.auth import validate_auth_settings
@@ -37,15 +38,16 @@ def create_app() -> FastAPI:
         await db.create_all(Base.metadata)
         logger.info("Order Service database tables ensured")
 
-        publisher_task = asyncio.create_task(OutboxPublisher().run())
-        logger.info("Outbox publisher background task started")
-
         try:
-            yield
+            async with asyncio.TaskGroup() as workers:
+                publisher = workers.create_task(OutboxPublisher().run())
+                recovery = workers.create_task(recover_orders())
+                try:
+                    yield
+                finally:
+                    publisher.cancel()
+                    recovery.cancel()
         finally:
-            publisher_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await publisher_task
             await db.close()
             logger.info("Order Service shut down")
 

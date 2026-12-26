@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.product import Product, StockRelease
+from app.models.product import Product, StockRelease, StockReservation
 from app.utils.errors import ConflictError
 
 
@@ -57,16 +57,61 @@ class ProductRepository:
 
     async def decrement_stock(self, product_id: str, quantity: int) -> Product | None:
         """Reserve stock only if the product is active and has enough units."""
+        if not await self._decrement_if_available(product_id, quantity):
+            await self.session.rollback()
+            return None
+        await self.session.commit()
+        return await self._reload(product_id)
+
+    async def _decrement_if_available(self, product_id: str, quantity: int) -> bool:
         result = await self.session.execute(
             update(Product)
             .where(Product.id == product_id, Product.is_active.is_(True), Product.stock >= quantity)
             .values(stock=Product.stock - quantity)
         )
-        if result.rowcount == 0:
-            await self.session.rollback()
-            return None
+        return result.rowcount == 1
+
+    async def reserve_stock(self, product_id: str, quantity: int, order_id: str) -> Product | None:
+        reservation, created = await self._lock_reservation(product_id, quantity, order_id)
+        if created:
+            reservation.reserved = await self._decrement_if_available(product_id, quantity)
+        reserved = reservation.reserved
         await self.session.commit()
+        if not reserved:
+            return None
         return await self._reload(product_id)
+
+    async def release_reservation(self, product_id: str, quantity: int, order_id: str) -> None:
+        reservation, _ = await self._lock_reservation(product_id, quantity, order_id)
+        if reservation.reserved:
+            await self.session.execute(
+                update(Product)
+                .where(Product.id == product_id)
+                .values(stock=Product.stock + quantity)
+            )
+            reservation.reserved = False
+        await self.session.commit()
+
+    async def _lock_reservation(
+        self, product_id: str, quantity: int, order_id: str
+    ) -> tuple[StockReservation, bool]:
+        # A release may arrive before a timed-out reservation. Its row prevents a late decrement.
+        created = await self.session.scalar(
+            insert(StockReservation)
+            .values(order_id=order_id, product_id=product_id, quantity=quantity, reserved=False)
+            .on_conflict_do_nothing(index_elements=[StockReservation.order_id])
+            .returning(StockReservation.order_id)
+        )
+        reservation = (
+            await self.session.execute(
+                select(StockReservation)
+                .where(StockReservation.order_id == order_id)
+                .with_for_update()
+            )
+        ).scalar_one()
+        if reservation.product_id != product_id or reservation.quantity != quantity:
+            raise ConflictError("Stock reservation differs from the original request", "order_id")
+        return reservation, created is not None
 
     async def increment_stock(
         self, product_id: str, quantity: int, order_id: str | None = None

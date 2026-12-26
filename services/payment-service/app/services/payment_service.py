@@ -49,3 +49,9 @@ class PaymentService:
         if payment is None:
             raise NotFoundError("Payment", payment_id)
         return PaymentResponse.from_payment_model(payment)
+
+    async def get_order_payment(self, order_id: str) -> PaymentResponse:
+        payment = await self.payment_repository.get_by_idempotency_key(f"payment-{order_id}")
+        if payment is None or payment.order_id != order_id:
+            raise NotFoundError("Payment", order_id)
+        return PaymentResponse.from_payment_model(payment)
