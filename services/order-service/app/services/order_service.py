@@ -106,7 +106,7 @@ class OrderService:
                 order,
                 STATUS_FAILED,
                 None,
-                release_reservation=not isinstance(exc, (ConflictError, NotFoundError)),
+                release_reservation=not isinstance(exc, ConflictError | NotFoundError),
             )
             raise
 
