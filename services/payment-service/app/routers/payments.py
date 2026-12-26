@@ -32,3 +32,11 @@ async def get_payment(
     service: PaymentService = Depends(get_payment_service),
 ) -> PaymentResponse:
     return await service.get_payment(payment_id)
+
+
+@router.get("/orders/{order_id}", response_model=PaymentResponse)
+async def get_order_payment(
+    order_id: str,
+    service: PaymentService = Depends(get_payment_service),
+) -> PaymentResponse:
+    return await service.get_order_payment(order_id)

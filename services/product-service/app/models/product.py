@@ -26,3 +26,12 @@ class StockRelease(Base):
     order_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     product_id: Mapped[str] = mapped_column(String(36), nullable=False)
     quantity: Mapped[int] = mapped_column(nullable=False)
+
+
+class StockReservation(Base):
+    __tablename__ = "stock_reservations"
+
+    order_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    product_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    quantity: Mapped[int] = mapped_column(nullable=False)
+    reserved: Mapped[bool] = mapped_column(nullable=False)

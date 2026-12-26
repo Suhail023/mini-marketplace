@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 
+from app.models.order import STATUS_RESERVING
+
 if TYPE_CHECKING:
     from app.models.order import Order
 
@@ -37,7 +39,7 @@ class OrderResponse(BaseModel):
             product_id=order.product_id,
             quantity=order.quantity,
             total_amount=order.total_amount,
-            status=order.status,
+            status="pending" if order.status == STATUS_RESERVING else order.status,
             payment_id=order.payment_id,
             idempotency_key=order.idempotency_key,
             created_at=order.created_at,

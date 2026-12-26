@@ -1,4 +1,5 @@
 from decimal import Decimal
+import json
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
@@ -55,9 +56,12 @@ class PaymentTimeoutTest(IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(result.status, expected_status)
                 self.assertEqual(len(await outbox.get_unpublished()), 1)
-                self.assertEqual(
-                    len(await outbox.get_pending_releases()), int(payment_status == "failed")
-                )
+                releases = await outbox.get_pending_releases()
+                if payment_status == "failed":
+                    (release,) = releases
+                    self.assertTrue(json.loads(release.payload)["release_reservation"])
+                else:
+                    self.assertEqual(releases, [])
             self.assertEqual(charge.await_args_list[0].args[0]["card_last_four"], "0123")
             self.assertEqual(charge.await_args_list[0], charge.await_args_list[1])
         product.reserve_stock.assert_awaited_once()

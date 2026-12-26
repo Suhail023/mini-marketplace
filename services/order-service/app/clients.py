@@ -4,6 +4,7 @@ Each client translates transport failures and downstream status codes into
 AppError subclasses, so the service layer never sees httpx.
 """
 
+import asyncio
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -144,13 +145,13 @@ class ProductClient:
             raise AppError(f"Product '{product_id}' has no valid price", 502)
         return ProductInfo(id=product_id, price=Decimal(str(price)))
 
-    async def reserve_stock(self, product_id: str, quantity: int) -> None:
+    async def reserve_stock(self, product_id: str, quantity: int, order_id: str) -> None:
         try:
             await self._request(
                 "POST",
-                f"/internal/products/{product_id}/stock/decrement",
+                f"/internal/products/{product_id}/stock/reservations",
                 headers=_internal_headers(),
-                json={"quantity": quantity},
+                json={"quantity": quantity, "order_id": order_id},
             )
         except httpx.HTTPError as exc:
             status = _status_of(exc)
@@ -179,10 +180,23 @@ class ProductClient:
         except httpx.HTTPError as exc:
             raise self._unavailable("release stock", exc)
 
+    async def release_reservation(self, product_id: str, quantity: int, order_id: str) -> None:
+        try:
+            await self._request(
+                "POST",
+                f"/internal/products/{product_id}/stock/reservations/release",
+                headers=_internal_headers(),
+                json={"quantity": quantity, "order_id": order_id},
+            )
+        except httpx.HTTPError as exc:
+            raise self._unavailable("release reservation", exc)
+
     async def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
         async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout) as client:
             resp = await client.request(method, path, **kwargs)
             resp.raise_for_status()
+            if resp.status_code == 204:
+                return {}
             return resp.json()
 
     @staticmethod
@@ -193,6 +207,10 @@ class ProductClient:
 
 class PaymentOutcomeUnknownError(ServiceUnavailableError):
     """A charge was attempted without a definitive payment result."""
+
+
+class PaymentRequestRejectedError(AppError):
+    """The payment endpoint rejected this request before processing the charge."""
 
 
 class PaymentClient:
@@ -235,6 +253,10 @@ class PaymentClient:
                     "card_last_four": card_last_four,
                 }
             )
+        except asyncio.CancelledError:
+            # A cancelled half-open probe must let a later recovery attempt try again.
+            self.circuit.record_failure()
+            raise
         except httpx.HTTPError as exc:
             if isinstance(exc, httpx.TransportError | httpx.DecodingError) or _is_transient(exc):
                 self.circuit.record_failure()
@@ -245,6 +267,9 @@ class PaymentClient:
             # Payment service responded (e.g. 4xx), so it is healthy.
             self.circuit.record_success()
             logger.error("Payment service rejected the charge", extra={"error": repr(exc)})
+            # The charge endpoint uses 422 for request validation, before running the handler.
+            if _status_of(exc) == 422:
+                raise PaymentRequestRejectedError("Invalid payment request", 502) from exc
             raise AppError("Payment could not be processed", 502)
 
         except ValueError as exc:
@@ -256,6 +281,29 @@ class PaymentClient:
             raise PaymentOutcomeUnknownError("Missing final payment status")
         self.circuit.record_success()
         return PaymentResult(id=data.get("id"), status=str(data.get("status")))
+
+    async def find_order_payment(self, order_id: str) -> PaymentResult | None:
+        try:
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout) as client:
+                response = await client.get(
+                    f"/internal/payments/orders/{order_id}", headers=_internal_headers()
+                )
+                if response.status_code == 404:
+                    data = response.json()
+                    error = data.get("error") if isinstance(data, dict) else None
+                    if isinstance(error, dict) and error.get("type") == "NotFoundError":
+                        return None
+                response.raise_for_status()
+                data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise ServiceUnavailableError("Payment lookup is unavailable") from exc
+        if (
+            not isinstance(data, dict)
+            or data.get("status") not in ("succeeded", "failed")
+            or not data.get("id")
+        ):
+            raise PaymentOutcomeUnknownError("Missing final payment status")
+        return PaymentResult(id=data["id"], status=data["status"])
 
     @retry(
         retry=retry_if_exception(_is_transient),

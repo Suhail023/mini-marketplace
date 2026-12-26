@@ -8,6 +8,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
 
+STATUS_RESERVING = "reserving"
+
 
 class Order(Base, TimestampMixin):
     __tablename__ = "orders"
@@ -23,7 +25,7 @@ class Order(Base, TimestampMixin):
     total_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="pending"
-    )  # pending, confirmed, failed
+    )  # reserving, payment_unknown, confirmed, failed, or legacy pending
     payment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
 
@@ -35,3 +37,13 @@ class OrderPaymentInput(Base):
         ForeignKey("orders.id", ondelete="CASCADE"), primary_key=True
     )
     card_last_four: Mapped[str | None] = mapped_column(String(4), nullable=True)
+
+
+class OrderStockReservation(Base):
+    """Marks orders that use order-keyed reservations in the product service."""
+
+    __tablename__ = "order_stock_reservations"
+
+    order_id: Mapped[str] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), primary_key=True
+    )

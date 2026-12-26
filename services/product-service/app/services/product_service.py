@@ -54,6 +54,16 @@ class ProductService:
 
     async def decrement_stock(self, product_id: str, quantity: int) -> StockResponse:
         product = await self.product_repository.decrement_stock(product_id, quantity)
+        return await self._stock_response(product, product_id)
+
+    async def reserve_stock(self, product_id: str, quantity: int, order_id: str) -> StockResponse:
+        product = await self.product_repository.reserve_stock(product_id, quantity, order_id)
+        return await self._stock_response(product, product_id)
+
+    async def release_reservation(self, product_id: str, quantity: int, order_id: str) -> None:
+        await self.product_repository.release_reservation(product_id, quantity, order_id)
+
+    async def _stock_response(self, product: Product | None, product_id: str) -> StockResponse:
         if product is None:
             product = await self._get_or_404(product_id)
             if not product.is_active:
